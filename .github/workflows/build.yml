@@ -34,7 +34,7 @@ jobs:
         # The repository only carries the source as one base64 ZIP plus
         # this workflow, so uploading a new version is a single file.
         run: |
-          base64 -d Improver-macOS-source.zip.b64 > Improver-macOS-source.zip
+          base64 -D Improver-macOS-source.zip.b64 > Improver-macOS-source.zip
           unzip -o Improver-macOS-source.zip
           chmod +x scripts/build-app.sh
           ls -la
