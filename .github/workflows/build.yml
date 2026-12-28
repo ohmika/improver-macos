@@ -1,0 +1,130 @@
+name: Build Improver.app
+
+# Builds a universal (x86_64 + arm64) Improver.app targeting macOS 11.
+# The runner is modern (macos-14) because conversion tooling needs it;
+# the produced app and model target Big Sur. The model binary is never
+# committed: CI downloads the pinned ONNX file, verifies its SHA-256,
+# converts it to Core ML, smoke-tests it against ONNX Runtime, and
+# bundles it into the .app artifact.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MODEL_REPO: Samo629/real-esrgan-onnx
+  MODEL_REVISION: d24b07505a6d54933114de81bac8bcb53ef09345
+  MODEL_FILE: realesr-general-x4v3.onnx
+  MODEL_SHA256: ee28b94a5d06ff32c4920370417e094d1dc7aae4e568e2502afb3371377e41fd
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Unpack source ZIP
+        # The repository only carries the source as one base64 ZIP plus
+        # this workflow, so uploading a new version is a single file.
+        run: |
+          base64 -d Improver-macOS-source.zip.b64 > Improver-macOS-source.zip
+          unzip -o Improver-macOS-source.zip
+          chmod +x scripts/build-app.sh
+          ls -la
+
+      - name: Show toolchain
+        run: |
+          sw_vers
+          swift --version
+          xcodebuild -version
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cache pip packages
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/pip
+          key: pip-${{ runner.os }}-coremltools7.2-torch2.2
+
+      - name: Install conversion dependencies
+        # Pinned: coremltools 7.2 is a known-good NeuralNetwork-backend
+        # release for torch 2.2 on Python 3.11. numpy must stay < 2.
+        run: |
+          python -m pip install --upgrade pip
+          pip install \
+            "coremltools==7.2" \
+            "torch==2.2.0" \
+            "numpy==1.26.4" \
+            "onnx==1.16.1" \
+            "onnxruntime==1.18.0" \
+            "pillow>=10,<11"
+
+      - name: Cache pinned ONNX model
+        id: model-cache
+        uses: actions/cache@v4
+        with:
+          path: build/model-download
+          key: onnx-${{ env.MODEL_REVISION }}-${{ env.MODEL_SHA256 }}
+
+      - name: Download pinned ONNX model
+        if: steps.model-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p build/model-download
+          curl -fL --retry 3 -o "build/model-download/$MODEL_FILE" \
+            "https://huggingface.co/$MODEL_REPO/resolve/$MODEL_REVISION/$MODEL_FILE"
+
+      - name: Verify model checksum
+        run: |
+          echo "$MODEL_SHA256  build/model-download/$MODEL_FILE" | shasum -a 256 -c -
+
+      - name: Convert ONNX to Core ML (NeuralNetwork, macOS 11)
+        run: |
+          python scripts/convert_model.py \
+            --onnx "build/model-download/$MODEL_FILE" \
+            --out-dir build/model
+
+      - name: Core ML inference smoke test (shape + match vs ONNX)
+        run: |
+          python scripts/smoke_test.py \
+            --mlmodel build/model/RealESRGAN.mlmodel \
+            --onnx "build/model-download/$MODEL_FILE"
+
+      - name: Compile model with coremlcompiler
+        run: |
+          xcrun coremlcompiler compile build/model/RealESRGAN.mlmodel build/model
+          ls -la build/model
+
+      - name: Unit tests (tiling/blending math)
+        run: swift test
+
+      - name: Build universal Improver.app
+        run: scripts/build-app.sh build/model dist
+
+      - name: Verify bundle contents
+        run: |
+          ls -la dist/Improver.app/Contents/Resources
+          test -f dist/Improver.app/Contents/Resources/RealESRGAN.mlmodel
+          test -d dist/Improver.app/Contents/Resources/RealESRGAN.mlmodelc
+          plutil -p dist/Improver.app/Contents/Info.plist
+
+      - name: Package artifact
+        run: |
+          ditto -c -k --keepParent dist/Improver.app dist/Improver-macOS11-universal.zip
+          ls -lh dist
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Improver-macOS11-universal
+          path: dist/Improver-macOS11-universal.zip
+          if-no-files-found: error
