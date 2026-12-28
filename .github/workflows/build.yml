@@ -6,8 +6,14 @@ name: Build Improver.app
 #   - macos-latest moved to macOS 26 / Xcode 26 in June 2026; that
 #     toolchain is untested for this app and its deployment floor is
 #     higher, so we do not float on it
-#   - macos-15 (arm64) defaults to Xcode 16.4, whose deployment-target
-#     floor is macOS 10.13, so macOS 11 is fully supported
+#   - macos-15-intel (x86_64) defaults to Xcode 16.4, whose
+#     deployment-target floor is macOS 10.13, so macOS 11 is supported.
+#     Intel pool on purpose: GitHub has an Apple-silicon runner
+#     shortage since 2026-11-02; arm64 jobs queue and get cancelled
+#     after ~15 min with no runner (run 52258048642 sat queued).
+#     Intel jobs got a runner in 103/103 sampled builds 2026-12-26/27.
+#     All pinned Python wheels exist for macOS x86_64 cp311, and
+#     swift build --arch x86_64 --arch arm64 cross-builds universal.
 # The repo carries the source as one base64 ZIP plus this workflow.
 # The model binary is never committed: CI downloads the pinned ONNX,
 # verifies SHA-256, converts to Core ML NeuralNetwork (macOS 11),
@@ -30,7 +36,7 @@ env:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       # Node 24 majors: checkout v5+, setup-python v6+, cache v5+,
