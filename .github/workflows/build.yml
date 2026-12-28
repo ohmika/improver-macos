@@ -1,11 +1,17 @@
 name: Build Improver.app
 
-# Builds a universal (x86_64 + arm64) Improver.app targeting macOS 11.
-# The runner is modern (macos-14) because conversion tooling needs it;
-# the produced app and model target Big Sur. The model binary is never
-# committed: CI downloads the pinned ONNX file, verifies its SHA-256,
-# converts it to Core ML, smoke-tests it against ONNX Runtime, and
-# bundles it into the .app artifact.
+# Universal (x86_64 + arm64) Improver.app, deployment target macOS 11.
+# Runner pinned to macos-15 on purpose:
+#   - macos-14 was retired 2026-11-02 (label no longer exists)
+#   - macos-latest moved to macOS 26 / Xcode 26 in June 2026; that
+#     toolchain is untested for this app and its deployment floor is
+#     higher, so we do not float on it
+#   - macos-15 (arm64) defaults to Xcode 16.4, whose deployment-target
+#     floor is macOS 10.13, so macOS 11 is fully supported
+# The repo carries the source as one base64 ZIP plus this workflow.
+# The model binary is never committed: CI downloads the pinned ONNX,
+# verifies SHA-256, converts to Core ML NeuralNetwork (macOS 11),
+# smoke-tests against ONNX Runtime, and bundles it into the .app.
 
 on:
   push:
@@ -24,42 +30,64 @@ env:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 60
     steps:
+      # Node 24 majors: checkout v5+, setup-python v6+, cache v5+,
+      # upload-artifact v6+. Older majors targeted Node 20, which was
+      # removed from hosted runners in September 2026.
       - name: Check out
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Unpack source ZIP
-        # The repository only carries the source as one base64 ZIP plus
-        # this workflow, so uploading a new version is a single file.
+        # macOS base64 (BSD) syntax, per man page:
+        #   base64 [-D] [-i input_file] [-o output_file]
+        # It does NOT accept a bare filename argument (that is GNU
+        # coreutils behaviour and fails with exit code 64 on macOS).
         run: |
-          base64 -D Improver-macOS-source.zip.b64 > Improver-macOS-source.zip
+          set -euo pipefail
+          test -f Improver-macOS-source.zip.b64
+          base64 -D -i Improver-macOS-source.zip.b64 -o Improver-macOS-source.zip
+          unzip -t Improver-macOS-source.zip
           unzip -o Improver-macOS-source.zip
+          test -f Package.swift
+          test -f scripts/build-app.sh
+          test -f scripts/convert_model.py
+          test -f scripts/smoke_test.py
           chmod +x scripts/build-app.sh
           ls -la
 
       - name: Show toolchain
         run: |
           sw_vers
-          swift --version
           xcodebuild -version
+          swift --version
+          xcrun --find coremlcompiler
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - name: Set up Python 3.11
+        # 3.11 is required: coremltools 7.2 / torch 2.2.0 ship cp311
+        # macOS arm64 wheels (verified on PyPI). On Apple-silicon
+        # runners setup-python resolves "3.11" to the newest available
+        # 3.11.x build for arm64.
+        uses: actions/setup-python@v6
         with:
           python-version: "3.11"
 
       - name: Cache pip packages
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/Library/Caches/pip
-          key: pip-${{ runner.os }}-coremltools7.2-torch2.2
+          key: pip-${{ runner.os }}-${{ runner.arch }}-coremltools7.2-torch2.2-py311
 
       - name: Install conversion dependencies
-        # Pinned: coremltools 7.2 is a known-good NeuralNetwork-backend
-        # release for torch 2.2 on Python 3.11. numpy must stay < 2.
+        # All pins verified to have cp311 macosx arm64 wheels on PyPI:
+        # coremltools 7.2, torch 2.2.0, numpy 1.26.4, onnx 1.16.1,
+        # onnxruntime 1.18.0, pillow 10.4.0.
+        # coremltools 7.2 needs protobuf <= 4.0.0 (its own metadata);
+        # pip resolves that. numpy stays < 2 for coremltools 7.2.
         run: |
+          set -euo pipefail
+          python --version
           python -m pip install --upgrade pip
           pip install \
             "coremltools==7.2" \
@@ -67,11 +95,13 @@ jobs:
             "numpy==1.26.4" \
             "onnx==1.16.1" \
             "onnxruntime==1.18.0" \
-            "pillow>=10,<11"
+            "pillow==10.4.0"
+          pip check
+          python -c "import coremltools, torch, numpy, onnx, onnxruntime, PIL; print('coremltools', coremltools.__version__); print('torch', torch.__version__); print('numpy', numpy.__version__); print('onnx', onnx.__version__); print('onnxruntime', onnxruntime.__version__); print('pillow', PIL.__version__)"
 
       - name: Cache pinned ONNX model
         id: model-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: build/model-download
           key: onnx-${{ env.MODEL_REVISION }}-${{ env.MODEL_SHA256 }}
@@ -79,51 +109,77 @@ jobs:
       - name: Download pinned ONNX model
         if: steps.model-cache.outputs.cache-hit != 'true'
         run: |
+          set -euo pipefail
           mkdir -p build/model-download
           curl -fL --retry 3 -o "build/model-download/$MODEL_FILE" \
             "https://huggingface.co/$MODEL_REPO/resolve/$MODEL_REVISION/$MODEL_FILE"
 
       - name: Verify model checksum
+        # shasum is the macOS tool (sha256sum is GNU). Format:
+        # "<sha256>  <path>" piped to shasum -a 256 -c -
         run: |
+          set -euo pipefail
+          ls -l "build/model-download/$MODEL_FILE"
           echo "$MODEL_SHA256  build/model-download/$MODEL_FILE" | shasum -a 256 -c -
 
       - name: Convert ONNX to Core ML (NeuralNetwork, macOS 11)
         run: |
+          set -euo pipefail
           python scripts/convert_model.py \
             --onnx "build/model-download/$MODEL_FILE" \
             --out-dir build/model
+          ls -la build/model
 
       - name: Core ML inference smoke test (shape + match vs ONNX)
         run: |
+          set -euo pipefail
           python scripts/smoke_test.py \
             --mlmodel build/model/RealESRGAN.mlmodel \
             --onnx "build/model-download/$MODEL_FILE"
 
       - name: Compile model with coremlcompiler
+        # Syntax: xcrun coremlcompiler compile <model.mlmodel> <output-dir>
+        # Creates <output-dir>/RealESRGAN.mlmodelc
         run: |
+          set -euo pipefail
           xcrun coremlcompiler compile build/model/RealESRGAN.mlmodel build/model
+          test -d build/model/RealESRGAN.mlmodelc
           ls -la build/model
 
       - name: Unit tests (tiling/blending math)
         run: swift test
 
       - name: Build universal Improver.app
+        # scripts/build-app.sh runs:
+        #   swift build -c release --arch x86_64 --arch arm64
+        # and resolves the output via --show-bin-path with the same
+        # flags (multi-arch output is NOT in .build/release).
+        # It then ad-hoc codesigns and verifies with lipo that both
+        # slices exist and otool that both declare minos 11.0.
         run: scripts/build-app.sh build/model dist
 
       - name: Verify bundle contents
         run: |
+          set -euo pipefail
           ls -la dist/Improver.app/Contents/Resources
           test -f dist/Improver.app/Contents/Resources/RealESRGAN.mlmodel
           test -d dist/Improver.app/Contents/Resources/RealESRGAN.mlmodelc
+          plutil -lint dist/Improver.app/Contents/Info.plist
           plutil -p dist/Improver.app/Contents/Info.plist
+          lipo -info dist/Improver.app/Contents/MacOS/Improver
+          codesign --verify --deep --strict dist/Improver.app
 
       - name: Package artifact
+        # ditto is the macOS-correct way to zip an .app (preserves
+        # bundle structure, symlinks and resource forks):
+        #   ditto -c -k --keepParent <app> <zip>
         run: |
+          set -euo pipefail
           ditto -c -k --keepParent dist/Improver.app dist/Improver-macOS11-universal.zip
           ls -lh dist
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: Improver-macOS11-universal
           path: dist/Improver-macOS11-universal.zip
