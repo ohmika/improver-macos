@@ -113,6 +113,16 @@ GitHub Actions (`.github/workflows/build.yml`) does exactly this on a
 is modern because the conversion tooling needs it; the app and model it
 produces target Big Sur.
 
+## 0.5.0 improvements
+
+Benchmark (CPU vs CPU+GPU) drives Automatic per model; tile batch
+prediction with fallback; resumable 10-second video segments; HEVC
+option (slow software encoding on 2013 hardware); scene-cut
+detection; Vision optical-flow warp; Display P3 + alpha + EXIF/GPS
+choice + PNG; pause/resume persistent queues; disk-space check;
+exportable log; notification/sound; recursive folders; Finder
+Service "Open in Improver"; manual update check.
+
 ## Limitations (honest list)
 
 - **Speed on old hardware.** A 12 MP photo is ~950 tiles. On a 2013
@@ -123,11 +133,17 @@ produces target Big Sur.
   MacBook a minute of video can take very long. Start with a short
   clip, Compact (auto) model and a lower AI input quality.
 - **Alpha** is carried over with a bilinear resize, not upscaled by the
-  model. Partially transparent pixels are premultiplied on load, which
-  can darken transparent edges. Opaque photos are unaffected.
-- **Color** is normalized to sRGB. Wide-gamut (Display P3) photos lose
-  their extra gamut.
-- **Not notarized** (see first-launch steps above). No auto-update.
+  model. Semi-transparent pixels are un-premultiplied on load.
+- **Color**: Display P3 photos stay Display P3; everything else sRGB.
+  EXIF date/camera are kept, GPS only when you enable it. PNG lossless
+  saving is available next to JPEG 95.
+- **Tiles** stay 128x128: the bundled models have a fixed input size,
+  so larger tiles would need reconverting every model and much more
+  memory on 2013 hardware.
+- **Not notarized** (see first-launch steps above): right-click the app
+  -> Open -> Open once, or `xattr -dr com.apple.quarantine Improver.app`.
+  Updates are checked manually with the in-app button (GitHub Releases);
+  nothing is downloaded automatically.
 
 ## Credits
 
