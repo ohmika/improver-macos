@@ -4,7 +4,15 @@ Photo restoration and canvas expansion with the same AI models as
 Improver Android 1.1.6, running fully on your Mac (photos + video). Built for
 older hardware: the app targets **macOS 11 (Big Sur)** and is a universal
 binary (Intel x86_64 + Apple Silicon arm64), so it runs on a late-2013
-MacBook Pro as well as on current Macs.
+MacBook Pro as well as on current Macs. Current version: see the
+`VERSION` file (the single version source; it is injected into the
+app and shown in the app header and About panel).
+
+Honest platform split: the upscaling models are NeuralNetwork Core ML
+models that run on macOS 11. The optional GFPGAN (faces) and LaMa
+(canvas expansion) models are ML Program models with a **macOS 13**
+deployment target, so those two features need macOS 13 or newer; on
+macOS 11/12 faces are skipped and expansion uses a blurred fallback.
 
 This is the macOS companion to [Improver for Android](https://github.com/ohmika),
 by Mika. Same idea, same model family, native SwiftUI + Core ML.
@@ -13,15 +21,19 @@ by Mika. Same idea, same model family, native SwiftUI + Core ML.
 
 - Photo page in the same order as Android: optional restoration models
   (LaMa, GFPGAN), upscaling models (Real-ESRGAN x4plus default,
-  QuickSRNet Turbo, Real-ESRGAN General x4v3 Compact, x4plus Quality),
-  execution choice (Automatic / GPU / CPU+GPU / CPU via Core ML),
+  QuickSRNet Turbo, Real-ESRGAN General x4v3 Compact, x4plus Quality —
+  Quality's weights are byte-identical to x4plus, so it is an alias
+  sharing the one bundled x4plus model, not a second copy),
+  execution choice (Automatic / CPU+GPU / CPU via Core ML; there is
+  no separate "GPU only" because Core ML maps that to the same
+  CPU+GPU compute units),
   single photo or batch up to 100, analysis, AI size, GFPGAN faces,
   detail/sharpness sliders, canvas expansion (+15/+25/+40% and ratios),
   before/after comparison, automatic JPEG save to Downloads/Improver.
 - Video page in the same order as Android: auto/manual model, single
   video or batch up to 100, output scale 1x/2x/4x (8.3 MP cap), AI
-  input quality, detail/sharpness, preview compare, execution +
-  acceleration, hybrid pipeline, optional optical-flow/temporal/
+  input quality, detail/sharpness, preview compare, one acceleration
+  choice, hybrid pipeline, optional optical-flow/temporal/
   denoise/motion-adaptive stages, progress + cancel, remaining-time estimate, duplicate/static frames reuse the previous result instead of re-running the AI, and idle sleep is held off during processing. Frames are
   decoded with AVFoundation, enhanced per frame with the bundled
   Core ML models, encoded as H.264 MP4 (max 60 fps) with audio tracks
@@ -30,7 +42,10 @@ by Mika. Same idea, same model family, native SwiftUI + Core ML.
 - Models are converted to Core ML in CI and bundled, so no downloads.
 - No network use, no accounts, no tracking. Everything runs locally.
 - Tiled inference: the model takes fixed 128×128 tiles with 16 px overlap,
-  feather-blended, so photos of any size (up to 24 MP) work.
+  feather-blended. The working copy of a photo is capped at 2048 px on
+  the longest side before AI processing (the app shows the original
+  size, the cap, and the expected output size), and restore output is
+  refused above a 40-megapixel safety limit.
 
 ## Why Core ML and not ONNX Runtime?
 
@@ -40,9 +55,12 @@ into macOS 11, so CI converts the model to Core ML instead.
 
 Two format details matter for Big Sur:
 
-- The model is converted to **NeuralNetwork format** (`.mlmodel` →
-  `.mlmodelc`), not ML Program (`.mlpackage`), because ML Program
-  requires macOS 12+.
+- The upscaling models are converted to **NeuralNetwork format**
+  (`.mlmodel` → `.mlmodelc`) with a macOS 11 deployment target.
+  GFPGAN and LaMa are the exception: they are ML Program
+  (`.mlpackage`) models targeting **macOS 13**, because their graphs
+  do not convert to the NeuralNetwork backend; those two features
+  therefore need macOS 13+ (see the platform split above).
 - The app prefers the precompiled `.mlmodelc` in the bundle, but falls
   back to compiling the bundled `.mlmodel` locally if the precompiled
   copy refuses to load on your macOS version.
@@ -77,12 +95,19 @@ Grab `Improver-macOS11-universal.zip` from the GitHub Actions artifacts
 wherever you like.
 
 The app is ad-hoc signed, not notarized (no Apple Developer ID), so
-Gatekeeper will complain on first launch after downloading. Either
-right-click the app → **Open** → **Open**, or remove the quarantine flag:
+Gatekeeper will block the first launch after downloading:
 
-```sh
-xattr -dr com.apple.quarantine Improver.app
-```
+- **macOS Sequoia (15) or newer:** try to open the app once, then go
+  to **System Settings → Privacy & Security**, scroll to the message
+  about Improver, and choose **Open Anyway** (right-click → Open no
+  longer bypasses Gatekeeper there).
+- **macOS Sonoma (14) and older:** right-click the app → **Open** →
+  **Open**.
+
+Removing the quarantine flag with
+`xattr -dr com.apple.quarantine Improver.app` also works, but treat
+that as a last resort: it disables the check instead of approving
+this one app.
 
 ## Build it yourself
 
@@ -90,28 +115,53 @@ Requirements: a Mac with Xcode (any recent version; the deployment
 target is macOS 11 regardless), Python 3.11 for the conversion step.
 
 ```sh
-# 1. Download the pinned model (see table above) and convert it
+# 1. Download the pinned x4v3 model (see table above) and convert
+#    every model. convert_model.py converts x4v3 itself and then
+#    calls convert_models.py, which downloads the other pinned
+#    models (x4plus, QuickSRNetSmall, GFPGAN, LaMa) with SHA-256
+#    verification and converts them into the same directory.
+#    "Quality" needs no file of its own: it aliases x4plus.
 pip install "coremltools==7.2" "torch==2.2.0" "numpy==1.26.4" \
             "onnx==1.16.1" "onnxruntime==1.18.0" "pillow>=10,<11"
 python scripts/convert_model.py --onnx realesr-general-x4v3.onnx --out-dir build/model
 python scripts/smoke_test.py --mlmodel build/model/RealESRGAN.mlmodel \
                              --onnx realesr-general-x4v3.onnx
+# Optional: precompile x4v3 (the app also compiles the .mlmodel
+# locally when no usable .mlmodelc is bundled).
 xcrun coremlcompiler compile build/model/RealESRGAN.mlmodel build/model
 
-# 2. Test and build the app
+# 2. Test and build the app. build-app.sh requires all converted
+#    models in build/model (RealESRGAN, RealESRGANx4plus,
+#    QuickSRNetSmall, GFPGAN, LaMa) and fails loudly when one is
+#    missing; converting only x4v3 is not enough to build the app.
 swift test
 scripts/build-app.sh build/model dist
 open dist/Improver.app
 ```
 
-`scripts/build-app.sh` builds universal (`--arch x86_64 --arch arm64`),
-assembles the `.app`, ad-hoc signs it, and verifies with `lipo` that both
+`scripts/build-app.sh` reads the version from `VERSION`, injects it
+into `Info.plist`, builds universal (`--arch x86_64 --arch arm64`),
+assembles the `.app` (including `THIRD-PARTY-NOTICES.md` and the
+changelog), ad-hoc signs it, and verifies with `lipo` that both
 slices exist and with `otool` that both declare `minos 11.0`.
 
-GitHub Actions (`.github/workflows/build.yml`) does exactly this on a
-`macos-14` runner and uploads the zipped app as an artifact. The runner
-is modern because the conversion tooling needs it; the app and model it
-produces target Big Sur.
+GitHub Actions does exactly this on a modern macOS runner and uploads
+the zipped app as an artifact. The runner is modern because the
+conversion tooling needs it; the app it produces targets Big Sur
+(the GFPGAN/LaMa models inside it target macOS 13, see above).
+
+## 0.5.2 improvements
+
+See `CHANGELOG-0.5.2.md` (also bundled inside the app, under
+Help → What's new).
+
+## 0.5.1 improvements
+
+Compare preview defaults to a 1:1 centre crop (no smoothing) with a
+slider, so the difference is visible; tile progress during video
+processing and preview; separate video benchmark (whole frames)
+with progress, next to the photo benchmark, both with progress bars
+and cancel.
 
 ## 0.5.0 improvements
 
@@ -125,10 +175,12 @@ Service "Open in Improver"; manual update check.
 
 ## Limitations (honest list)
 
-- **Speed on old hardware.** A 12 MP photo is ~950 tiles. On a 2013
-  Intel MacBook Pro expect minutes, not seconds. The app shows tile
-  progress and can be cancelled. Photos over 6 MP get a warning; over
-  24 MP are refused (the ×4 output would not fit comfortably in RAM).
+- **Speed on old hardware.** On a 2013 Intel MacBook Pro expect
+  minutes, not seconds, for a large photo. The app shows tile
+  progress and can be cancelled. The working copy is capped at
+  2048 px on the longest side before AI processing, the AI size
+  setting caps it further, and restore output above 40 megapixels
+  is refused by a safety limit.
 - **Video speed.** Every frame runs the AI model; on a 2013 Intel
   MacBook a minute of video can take very long. Start with a short
   clip, Compact (auto) model and a lower AI input quality.
@@ -140,10 +192,14 @@ Service "Open in Improver"; manual update check.
 - **Tiles** stay 128x128: the bundled models have a fixed input size,
   so larger tiles would need reconverting every model and much more
   memory on 2013 hardware.
-- **Not notarized** (see first-launch steps above): right-click the app
-  -> Open -> Open once, or `xattr -dr com.apple.quarantine Improver.app`.
+- **Not notarized** (see first-launch steps above): on macOS Sequoia
+  or newer approve it under System Settings → Privacy & Security →
+  Open Anyway; on older macOS right-click → Open → Open once.
   Updates are checked manually with the in-app button (GitHub Releases);
   nothing is downloaded automatically.
+- **GFPGAN/LaMa need macOS 13+** (ML Program models); the upscalers
+  run on macOS 11. MKV/WebM/AVI videos cannot be read by
+  AVFoundation and are refused with that explanation.
 
 ## Credits
 

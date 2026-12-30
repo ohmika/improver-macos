@@ -26,7 +26,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write  # create the versioned GitHub Release (DMG+ZIP+SHA-256)
 
 env:
   MODEL_REPO: Samo629/real-esrgan-onnx
@@ -184,9 +184,48 @@ jobs:
           ditto -c -k --keepParent dist/Improver.app dist/Improver-macOS11-universal.zip
           ls -lh dist
 
+      - name: Package DMG and checksums
+        # DMG with an /Applications symlink for drag-install, plus
+        # SHA-256 for both downloads. Release assets do not expire
+        # and need no login, unlike Actions artifacts.
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -n '1p' VERSION)"
+          mkdir -p dist/dmg-root
+          ditto dist/Improver.app dist/dmg-root/Improver.app
+          ln -s /Applications dist/dmg-root/Applications
+          hdiutil create -volname "Improver $VERSION" -srcfolder dist/dmg-root \
+            -ov -format UDZO "dist/Improver-$VERSION.dmg"
+          cp dist/Improver-macOS11-universal.zip "dist/Improver-$VERSION.zip"
+          (cd dist && shasum -a 256 "Improver-$VERSION.dmg" "Improver-$VERSION.zip" > "Improver-$VERSION.sha256")
+          ls -lh dist
+
       - name: Upload artifact
         uses: actions/upload-artifact@v6
         with:
           name: Improver-macOS11-universal
-          path: dist/Improver-macOS11-universal.zip
+          path: |
+            dist/Improver-*.dmg
+            dist/Improver-*.zip
+            dist/Improver-*.sha256
           if-no-files-found: error
+
+      - name: Publish GitHub Release for this version
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -n '1p' VERSION)"
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "Release v$VERSION already exists; uploading assets (clobber)."
+            gh release upload "v$VERSION" \
+              "dist/Improver-$VERSION.dmg" "dist/Improver-$VERSION.zip" \
+              "dist/Improver-$VERSION.sha256" --clobber
+          else
+            gh release create "v$VERSION" \
+              "dist/Improver-$VERSION.dmg" "dist/Improver-$VERSION.zip" \
+              "dist/Improver-$VERSION.sha256" \
+              --title "Improver macOS $VERSION" \
+              --notes-file "CHANGELOG-$VERSION.md"
+          fi
