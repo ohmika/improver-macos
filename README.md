@@ -150,10 +150,25 @@ the zipped app as an artifact. The runner is modern because the
 conversion tooling needs it; the app it produces targets Big Sur
 (the GFPGAN/LaMa models inside it target macOS 13, see above).
 
+## 0.6.0 improvements
+
+See `CHANGELOG-0.6.0.md` (also bundled inside the app, under
+Help → What's new). In short: bit-identical pixel optimisations
+(sliding-window blur, LUTs, row parallelism above a size
+threshold, balanced batch groups — no speed gain claimed without
+a measurement on the target Mac), ABBA benchmarks with paired
+ratio and method/macOS/model/settings/thermal provenance,
+Settings window (⌘,) with live menu language, immediate
+validated persistence, accessibility (whole radio rows, headers,
+announcements, named remove buttons, help), 1100 pt content cap,
+and video integrity (tail-segment merge, final source-vs-output
+validation, PTS/drop counting, extra-track/>60fps/resample/
+downmix/fallback warnings, cancellable merge, content-hash
+resume fingerprint schema 3, interim audio-once boundary rule).
+
 ## 0.5.2 improvements
 
-See `CHANGELOG-0.5.2.md` (also bundled inside the app, under
-Help → What's new).
+See `CHANGELOG-0.5.2.md`.
 
 ## 0.5.1 improvements
 
@@ -200,6 +215,11 @@ Service "Open in Improver"; manual update check.
 - **GFPGAN/LaMa need macOS 13+** (ML Program models); the upscalers
   run on macOS 11. MKV/WebM/AVI videos cannot be read by
   AVFoundation and are refused with that explanation.
+- **Segmented video audio** is copied per segment with a
+  one-owner boundary rule and nominal merge trimming (0.6.0
+  interim); a full audio-once redesign still needs device
+  testing. Final output is validated against the source either
+  way, so a broken merge fails loudly instead of delivering.
 
 ## Credits
 
