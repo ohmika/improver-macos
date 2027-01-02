@@ -40,7 +40,7 @@ by Mika. Same idea, same model family, native SwiftUI + Core ML.
   copied through unchanged, saved to Downloads/Improver.
 - 8 theme colors (lime default) and EN/NL language toggle, English default.
 - Models are converted to Core ML in CI and bundled, so no downloads.
-- No network use, no accounts, no tracking. Everything runs locally.
+- No network use except the manual update check, no accounts, no tracking. Everything runs locally.
 - Tiled inference: the model takes fixed 128×128 tiles with 16 px overlap,
   feather-blended. The working copy of a photo is capped at 2048 px on
   the longest side before AI processing (the app shows the original
@@ -149,6 +149,12 @@ GitHub Actions does exactly this on a modern macOS runner and uploads
 the zipped app as an artifact. The runner is modern because the
 conversion tooling needs it; the app it produces targets Big Sur
 (the GFPGAN/LaMa models inside it target macOS 13, see above).
+
+## 0.6.1 improvements
+
+See `CHANGELOG-0.6.1.md` (also bundled inside the app). Audit-fix
+release: NaN safety, tighter video validation, decode-at-cap,
+benchmark/batch honesty, cold-start Open With, CI token split.
 
 ## 0.6.0 improvements
 

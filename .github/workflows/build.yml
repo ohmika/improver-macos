@@ -26,7 +26,11 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write  # create the versioned GitHub Release (DMG+ZIP+SHA-256)
+  contents: read  # PR code runs here; write only in the release job
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   MODEL_REPO: Samo629/real-esrgan-onnx
@@ -44,6 +48,8 @@ jobs:
       # removed from hosted runners in September 2026.
       - name: Check out
         uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - name: Unpack source ZIP
         # macOS base64 (BSD) syntax, per man page:
@@ -170,6 +176,15 @@ jobs:
           ls -la dist/Improver.app/Contents/Resources
           test -f dist/Improver.app/Contents/Resources/RealESRGAN.mlmodel
           test -d dist/Improver.app/Contents/Resources/RealESRGAN.mlmodelc
+          for model in RealESRGANx4plus QuickSRNetSmall GFPGAN LaMa; do
+            found=0
+            for ext in mlmodel mlpackage mlmodelc; do
+              if [ -s "dist/Improver.app/Contents/Resources/$model.$ext" ] || [ -d "dist/Improver.app/Contents/Resources/$model.$ext" ]; then found=$((found+1)); fi
+            done
+            test "$found" -eq 1 || { echo "model $model variants=$found"; exit 1; }
+          done
+          test -s dist/Improver.app/Contents/Resources/AppIcon.icns
+          test -s dist/Improver.app/Contents/Resources/THIRD-PARTY-NOTICES.md
           plutil -lint dist/Improver.app/Contents/Info.plist
           plutil -p dist/Improver.app/Contents/Info.plist
           lipo -info dist/Improver.app/Contents/MacOS/Improver
@@ -190,7 +205,7 @@ jobs:
         # and need no login, unlike Actions artifacts.
         run: |
           set -euo pipefail
-          VERSION="$(sed -n '1p' VERSION)"
+          VERSION="$(sed -n '1p' VERSION | tr -d ' \r')"
           mkdir -p dist/dmg-root
           ditto dist/Improver.app dist/dmg-root/Improver.app
           ln -s /Applications dist/dmg-root/Applications
@@ -206,26 +221,43 @@ jobs:
           name: Improver-macOS11-universal
           path: |
             dist/Improver-*.dmg
-            dist/Improver-*.zip
+            dist/Improver-[0-9]*.zip
             dist/Improver-*.sha256
           if-no-files-found: error
 
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: macos-15-intel
+    permissions:
+      contents: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Unpack source ZIP for version and changelog
+        run: |
+          set -euo pipefail
+          base64 -D -i Improver-macOS-source.zip.b64 -o Improver-macOS-source.zip
+          unzip -o Improver-macOS-source.zip VERSION 'CHANGELOG-*.md'
+      - name: Download build artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: Improver-macOS11-universal
+          path: dist
       - name: Publish GitHub Release for this version
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          VERSION="$(sed -n '1p' VERSION)"
+          VERSION="$(sed -n '1p' VERSION | tr -d ' \r')"
           if gh release view "v$VERSION" >/dev/null 2>&1; then
-            echo "Release v$VERSION already exists; uploading assets (clobber)."
-            gh release upload "v$VERSION" \
-              "dist/Improver-$VERSION.dmg" "dist/Improver-$VERSION.zip" \
-              "dist/Improver-$VERSION.sha256" --clobber
-          else
-            gh release create "v$VERSION" \
-              "dist/Improver-$VERSION.dmg" "dist/Improver-$VERSION.zip" \
-              "dist/Improver-$VERSION.sha256" \
-              --title "Improver macOS $VERSION" \
-              --notes-file "CHANGELOG-$VERSION.md"
+            echo "error: release v$VERSION already exists; bump VERSION instead of overwriting assets" >&2
+            exit 1
           fi
+          gh release create "v$VERSION" \
+            "dist/Improver-$VERSION.dmg" "dist/Improver-$VERSION.zip" \
+            "dist/Improver-$VERSION.sha256" \
+            --title "Improver macOS $VERSION" \
+            --notes-file "CHANGELOG-$VERSION.md"
